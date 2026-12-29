@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files shared with other apps (open with, share): anything on shared storage. -->
+<paths>
+    <external-path name="storage" path="." />
+    <root-path name="root" path="." />
+</paths>

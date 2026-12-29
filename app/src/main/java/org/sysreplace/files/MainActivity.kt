@@ -232,7 +232,9 @@ private fun FilesApp() {
     }
     fun open(f: File) {
         if (f.isDirectory) return go(f)
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(ctx, f), mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // Write access too, so an editor (like Viewer's text editor) can save back into the same file.
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(ctx, f), mime(f))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (f.canWrite()) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
         if (runCatching { ctx.startActivity(i) }.isFailure) toast(ctx, "No app can open this file")
     }
     fun share(files: List<File>) {

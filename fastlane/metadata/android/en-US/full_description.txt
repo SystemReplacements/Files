@@ -2,7 +2,7 @@
 <ul>
 <li>Browse folders, with shortcuts to Download, DCIM, Pictures and more</li>
 <li>Commander tab: two folders side by side; copy or move the selected files to the other panel, with progress and a choice when a file already exists</li>
-<li>Long-press to select: copy, move, rename, delete, share</li>
+<li>Long-press to select: copy, move, rename, delete</li>
 <li>New folder, search in a folder, sort by name, date or size, hidden files</li>
 <li>Open files with any app; other apps can pick a file from Files (a wallpaper, an attachment)</li>
 </ul>

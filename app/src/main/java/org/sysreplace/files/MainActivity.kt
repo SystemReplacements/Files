@@ -57,7 +57,6 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -320,12 +319,6 @@ private fun FilesApp() {
         if (f.isDirectory) return go(f)
         openFile(ctx, f)
     }
-    fun share(files: List<File>) {
-        val uris = ArrayList(files.map { uriOf(ctx, it) })
-        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0]).setType(mime(files[0]))
-        else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).setType("*/*")
-        ctx.startActivity(Intent.createChooser(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
-    }
     fun delete(files: List<File>) {
         selected = emptySet()
         scope.launch {
@@ -446,7 +439,6 @@ private fun FilesApp() {
                     BarAction(Icons.Default.ContentCopy, "Copy") { clip = Clip(selected.toList(), move = false); selected = emptySet() }
                     BarAction(Icons.Default.DriveFileMove, "Move") { clip = Clip(selected.toList(), move = true); selected = emptySet() }
                     BarAction(Icons.Default.DriveFileRenameOutline, "Rename", chosen.size == 1) { naming = "Rename" to chosen.first() }
-                    BarAction(Icons.Default.Share, "Share", chosen.isNotEmpty() && chosen.none { it.isDirectory }) { share(chosen) }
                     BarAction(Icons.Default.Delete, "Delete") {
                         val list = chosen
                         if (SRSettings.bool("files_confirm_delete", true)) ask = Ask(

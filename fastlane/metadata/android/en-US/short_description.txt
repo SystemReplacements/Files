@@ -1,1 +1,1 @@
-File manager with a two-panel Commander view: copy, move, rename, share
+File manager with a two-panel Commander view: copy, move, rename, delete

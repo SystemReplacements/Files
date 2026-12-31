@@ -1,0 +1,2 @@
+1.0.3 · 31 Dec 2026
+• Other apps can open a folder in Files (Phone's call recordings)

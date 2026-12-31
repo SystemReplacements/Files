@@ -83,6 +83,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +123,7 @@ class MainActivity : SRActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Picking.mime = if (intent?.action == Intent.ACTION_GET_CONTENT) intent.type ?: "*/*" else null
+        if (savedInstanceState == null) OpenDir.path = folderOf(intent)
         if (Picking.mime != null && savedInstanceState == null)
             toast(this, if (Picking.mime!!.startsWith("image/")) "Tap a picture to choose it" else "Tap a file to choose it")
         setContent { SRAppTheme { FilesApp() } }
@@ -130,6 +132,27 @@ class MainActivity : SRActivity() {
 
 /** Set while another app asked for a file (GET_CONTENT): tapping a file returns it instead of opening it. */
 internal object Picking { var mime: String? = null }
+
+/** A folder another app asked to show (VIEW of a folder), opened once in the Files tab. */
+internal object OpenDir { var path: String? = null }
+
+/** The folder in a VIEW request: a file:// path, or a storage document (content://com.android.externalstorage.documents/…). */
+private fun folderOf(i: Intent?): String? {
+    if (i?.action != Intent.ACTION_VIEW) return null
+    val u = i.data ?: return null
+    val path = when (u.scheme) {
+        "file" -> u.path
+        "content" -> {
+            if (u.authority != "com.android.externalstorage.documents") return null
+            val id = runCatching { android.provider.DocumentsContract.getDocumentId(u) }.getOrNull()
+                ?: runCatching { android.provider.DocumentsContract.getTreeDocumentId(u) }.getOrNull() ?: return null
+            if (!id.startsWith("primary:")) return null
+            File(ROOT, id.removePrefix("primary:")).path
+        }
+        else -> null
+    } ?: return null
+    return path.takeIf { File(it).isDirectory }
+}
 
 private fun matches(f: File, want: String): Boolean {
     if (want == "*/*" || want.isBlank()) return true
@@ -268,6 +291,7 @@ private fun FilesApp() {
     // 0: the folder view below, 1: the two-panel Commander (Commander.kt).
     var tab by rememberSaveable { mutableIntStateOf(SRSettings.string("files_tab", "0").toIntOrNull() ?: 0) }
     fun pickTab(t: Int) { tab = t; SRSettings.set("files_tab", "$t") }
+    LaunchedEffect(Unit) { OpenDir.path?.let { path = it; tab = 0 }; OpenDir.path = null }
     fun requestAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching {

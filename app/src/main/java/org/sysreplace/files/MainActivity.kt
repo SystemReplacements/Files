@@ -139,8 +139,8 @@ private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
 
 private fun uriOf(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
 
-private fun iconOf(f: File): ImageVector {
-    if (f.isDirectory) return Icons.Default.Folder
+private fun iconOf(f: File, dir: Boolean = f.isDirectory): ImageVector {
+    if (dir) return Icons.Default.Folder
     val m = mime(f)
     return when {
         m.startsWith("image/") -> Icons.Default.Image
@@ -152,18 +152,30 @@ private fun iconOf(f: File): ImageVector {
     }
 }
 
-/** The folder's contents, filtered and sorted as the settings say. */
-private fun listDir(dir: File, query: String): List<File> {
+/** What a row shows, read from storage once per listing (each read is a slow call on shared storage). */
+private class RowInfo(val dir: Boolean, val modified: Long, val size: Long, val items: Int, val icon: ImageVector)
+
+private class Listing(val files: List<File>, val info: Map<String, RowInfo>)
+
+/** The folder's contents, filtered and sorted as the settings say, with what each row shows. */
+private fun listDir(dir: File, query: String): Listing {
     val hidden = SRSettings.bool("files_hidden", false)
     val all = (dir.listFiles() ?: emptyArray()).filter { hidden || !it.name.startsWith(".") }
         .filter { query.isBlank() || it.name.contains(query, true) }
+    val info = HashMap<String, RowInfo>(all.size * 2)
+    for (f in all) {
+        val d = f.isDirectory
+        info[f.absolutePath] = RowInfo(d, f.lastModified(), if (d) 0 else f.length(), if (d) f.list()?.size ?: 0 else 0, iconOf(f, d))
+    }
+    fun i(f: File) = info.getValue(f.absolutePath)
     val order: Comparator<File> = when (SRSettings.string("files_sort", "name")) {
-        "date" -> compareByDescending { it.lastModified() }
-        "size" -> compareByDescending { it.length() }
+        "date" -> compareByDescending { i(it).modified }
+        "size" -> compareByDescending { i(it).size }
         else -> compareBy { it.name.lowercase() }
     }
-    return if (SRSettings.bool("files_folders_first", true)) all.sortedWith(compareBy<File> { !it.isDirectory }.then(order))
+    val sorted = if (SRSettings.bool("files_folders_first", true)) all.sortedWith(compareBy<File> { !i(it).dir }.then(order))
     else all.sortedWith(order)
+    return Listing(sorted, info)
 }
 
 /** A name in [dir] that's free: "photo.jpg", then "photo (1).jpg", ... */
@@ -209,7 +221,7 @@ private fun FilesApp() {
 
     if (settings) {
         SettingsScreen("Files", CHANGELOG, onBack = { settings = false; tick++ }) {
-            SettingsSection("Files") {
+            SettingsSection("Files", "Sorting, hidden files, deleting") {
                 PrefChoice("files_sort", "name", "Sort by", listOf("name" to "Name", "date" to "Date modified", "size" to "Size"))
                 PrefSwitch("files_folders_first", true, "Folders first")
                 PrefSwitch("files_hidden", false, "Show hidden files", "Files and folders whose name starts with a dot")
@@ -219,9 +231,10 @@ private fun FilesApp() {
         return
     }
 
-    val entries by produceState<List<File>?>(null, path, tick, query, access) {
-        value = if (!access) emptyList() else withContext(Dispatchers.IO) { listDir(dir, query) }
+    val listing by produceState<Listing?>(null, path, tick, query, access) {
+        value = if (!access) Listing(emptyList(), emptyMap()) else withContext(Dispatchers.IO) { listDir(dir, query) }
     }
+    val entries = listing?.files
     val selecting = selected.isNotEmpty()
     val chosen = entries.orEmpty().filter { it.absolutePath in selected }
 
@@ -429,14 +442,15 @@ private fun FilesApp() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (selecting) Checkbox(isSel, { toggle() }, Modifier.padding(end = 4.dp))
+                        val info = listing?.info?.get(f.absolutePath)
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center) {
-                            Icon(iconOf(f), null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Icon(info?.icon ?: Icons.Default.Description, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(subtitle(ctx, f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (info != null) Text(subtitle(ctx, info), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -445,12 +459,10 @@ private fun FilesApp() {
     }
 }
 
-private fun subtitle(ctx: Context, f: File): String {
-    val date = DateFormat.getMediumDateFormat(ctx).format(f.lastModified())
-    return if (f.isDirectory) {
-        val n = f.list()?.size ?: 0
-        "$date · $n item${if (n == 1) "" else "s"}"
-    } else "$date · ${Formatter.formatShortFileSize(ctx, f.length())}"
+private fun subtitle(ctx: Context, i: RowInfo): String {
+    val date = DateFormat.getMediumDateFormat(ctx).format(i.modified)
+    return if (i.dir) "$date · ${i.items} item${if (i.items == 1) "" else "s"}"
+    else "$date · ${Formatter.formatShortFileSize(ctx, i.size)}"
 }
 
 /** "Files › DCIM › Camera": tap a part to go there. */

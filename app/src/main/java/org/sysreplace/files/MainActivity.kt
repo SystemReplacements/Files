@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -71,6 +72,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -112,34 +115,65 @@ import org.sysreplace.common.SRAppTheme
 import org.sysreplace.common.SRSettings
 import org.sysreplace.common.SettingsScreen
 import org.sysreplace.common.SettingsSection
+import org.sysreplace.common.tr
 import java.io.File
 
 class MainActivity : SRActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Picking.mime = if (intent?.action == Intent.ACTION_GET_CONTENT) intent.type ?: "*/*" else null
+        if (Picking.mime != null && savedInstanceState == null)
+            toast(this, if (Picking.mime!!.startsWith("image/")) "Tap a picture to choose it" else "Tap a file to choose it")
         setContent { SRAppTheme { FilesApp() } }
     }
+}
+
+/** Set while another app asked for a file (GET_CONTENT): tapping a file returns it instead of opening it. */
+internal object Picking { var mime: String? = null }
+
+private fun matches(f: File, want: String): Boolean {
+    if (want == "*/*" || want.isBlank()) return true
+    val m = mime(f)
+    return if (want.endsWith("/*")) m.startsWith(want.dropLast(1)) else m == want
 }
 
 /** Empty until the first public release; entries start from then on. */
 private val CHANGELOG = emptyList<Release>()
 
-private val ROOT: File = Environment.getExternalStorageDirectory()
+internal val ROOT: File = Environment.getExternalStorageDirectory()
 
 /** Shortcuts shown in the top folder. */
 private val PLACES = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies")
 
-private fun hasAccess(ctx: Context) =
+internal fun hasAccess(ctx: Context) =
     if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
     else ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-private fun toast(ctx: Context, msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+internal fun toast(ctx: Context, msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
 
-private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+internal fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
 
-private fun uriOf(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+internal fun uriOf(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
 
-private fun iconOf(f: File, dir: Boolean = f.isDirectory): ImageVector {
+/** Opens [f] in the app the user picks for its type. */
+internal fun openFile(ctx: Context, f: File) {
+    Picking.mime?.let { want ->
+        val act = ctx as? android.app.Activity ?: return@let
+        if (!matches(f, want)) { toast(ctx, if (want.startsWith("image/")) "Choose a picture" else "This kind of file can't be chosen here"); return }
+        val uri = uriOf(ctx, f)
+        val result = Intent().setDataAndType(uri, mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        result.clipData = android.content.ClipData.newRawUri(f.name, uri)
+        act.setResult(android.app.Activity.RESULT_OK, result)
+        act.finish()
+        return
+    }
+    // Write access too, so an editor (like Viewer's text editor) can save back into the same file.
+    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(ctx, f), mime(f))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (f.canWrite()) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
+    if (runCatching { ctx.startActivity(i) }.isFailure) toast(ctx, "No app can open this file")
+}
+
+internal fun iconOf(f: File, dir: Boolean = f.isDirectory): ImageVector {
     if (dir) return Icons.Default.Folder
     val m = mime(f)
     return when {
@@ -153,9 +187,9 @@ private fun iconOf(f: File, dir: Boolean = f.isDirectory): ImageVector {
 }
 
 /** What a row shows, read from storage once per listing (each read is a slow call on shared storage). */
-private class RowInfo(val dir: Boolean, val modified: Long, val size: Long, val items: Int, val icon: ImageVector)
+internal class RowInfo(val dir: Boolean, val modified: Long, val size: Long, val items: Int, val icon: ImageVector)
 
-private class Listing(val files: List<File>, val info: Map<String, RowInfo>)
+internal class Listing(val files: List<File>, val info: Map<String, RowInfo>)
 
 /** The folder's contents, filtered and sorted as the settings say, with what each row shows. */
 private fun listDir(dir: File, query: String): Listing {
@@ -179,7 +213,7 @@ private fun listDir(dir: File, query: String): Listing {
 }
 
 /** A name in [dir] that's free: "photo.jpg", then "photo (1).jpg", ... */
-private fun freeName(dir: File, name: String): File {
+internal fun freeName(dir: File, name: String): File {
     var f = File(dir, name)
     var i = 1
     val base = name.substringBeforeLast('.').takeIf { name.contains('.') && !name.startsWith(".") } ?: name
@@ -231,6 +265,21 @@ private fun FilesApp() {
         return
     }
 
+    // 0: the folder view below, 1: the two-panel Commander (Commander.kt).
+    var tab by rememberSaveable { mutableIntStateOf(SRSettings.string("files_tab", "0").toIntOrNull() ?: 0) }
+    fun pickTab(t: Int) { tab = t; SRSettings.set("files_tab", "$t") }
+    fun requestAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+            }.onFailure { ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+        } else askLegacy.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+    }
+    if (tab == 1) {
+        Commander(access, tick, ::requestAccess, onSettings = { settings = true }, tabBar = { TabBar(1, ::pickTab) })
+        return
+    }
+
     val listing by produceState<Listing?>(null, path, tick, query, access) {
         value = if (!access) Listing(emptyList(), emptyMap()) else withContext(Dispatchers.IO) { listDir(dir, query) }
     }
@@ -245,10 +294,7 @@ private fun FilesApp() {
     }
     fun open(f: File) {
         if (f.isDirectory) return go(f)
-        // Write access too, so an editor (like Viewer's text editor) can save back into the same file.
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(ctx, f), mime(f))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (f.canWrite()) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
-        if (runCatching { ctx.startActivity(i) }.isFailure) toast(ctx, "No app can open this file")
+        openFile(ctx, f)
     }
     fun share(files: List<File>) {
         val uris = ArrayList(files.map { uriOf(ctx, it) })
@@ -391,6 +437,7 @@ private fun FilesApp() {
                     TextButton(onClick = { clip = null }) { Text("Cancel") }
                     Button(onClick = { paste(c) }, modifier = Modifier.padding(end = 12.dp)) { Text(if (c.move) "Move here" else "Paste here") }
                 }
+                else -> TabBar(0, ::pickTab)
             }
         },
         floatingActionButton = {
@@ -401,20 +448,7 @@ private fun FilesApp() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (!access) {
-                Card(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Allow access to your files", fontWeight = FontWeight.Bold)
-                        Text("Files needs \"All files access\" to show and change what's on your phone's storage. Nothing leaves the phone.",
-                            Modifier.padding(vertical = 8.dp))
-                        Button(onClick = {
-                            if (Build.VERSION.SDK_INT >= 30) {
-                                runCatching {
-                                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-                                }.onFailure { ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-                            } else askLegacy.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
-                        }) { Text("Allow") }
-                    }
-                }
+                AccessCard(::requestAccess)
                 return@Box
             }
             val list = entries ?: return@Box
@@ -465,6 +499,28 @@ private fun subtitle(ctx: Context, i: RowInfo): String {
     else "$date · ${Formatter.formatShortFileSize(ctx, i.size)}"
 }
 
+/** Asks for "All files access", without which neither tab can show anything. */
+@Composable
+internal fun AccessCard(onAllow: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Allow access to your files", fontWeight = FontWeight.Bold)
+            Text("Files needs \"All files access\" to show and change what's on your phone's storage. Nothing leaves the phone.",
+                Modifier.padding(vertical = 8.dp))
+            Button(onClick = onAllow) { Text("Allow") }
+        }
+    }
+}
+
+/** Switches between the folder view and Commander. */
+@Composable
+internal fun TabBar(tab: Int, onTab: (Int) -> Unit) {
+    NavigationBar {
+        NavigationBarItem(tab == 0, { onTab(0) }, { Icon(Icons.Default.Folder, null) }, label = { Text(tr("Files", "Pliki")) })
+        NavigationBarItem(tab == 1, { onTab(1) }, { Icon(Icons.Default.VerticalSplit, null) }, label = { Text(tr("Commander", "Dwa panele")) })
+    }
+}
+
 /** "Files › DCIM › Camera": tap a part to go there. */
 @Composable
 private fun Crumbs(dir: File, go: (File) -> Unit) {
@@ -483,7 +539,7 @@ private fun Crumbs(dir: File, go: (File) -> Unit) {
 
 /** One labelled button of the bar at the bottom. */
 @Composable
-private fun RowScope.BarAction(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun RowScope.BarAction(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     Column(Modifier.weight(1f).clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {

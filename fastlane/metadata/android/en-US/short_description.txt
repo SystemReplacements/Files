@@ -1,1 +1,1 @@
-A simple file manager: browse, copy, move, rename, delete and share
+File manager with a two-panel Commander view: copy, move, rename, share

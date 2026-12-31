@@ -30,14 +30,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -71,8 +77,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -81,6 +86,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,12 +97,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,16 +129,23 @@ import java.io.File
 class MainActivity : SRActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Picking.mime = if (intent?.action == Intent.ACTION_GET_CONTENT) intent.type ?: "*/*" else null
+        // Per window, from this window's own request: another Files window may be a normal one.
+        val pick = pickMime(intent)
         if (savedInstanceState == null) OpenDir.path = folderOf(intent)
-        if (Picking.mime != null && savedInstanceState == null)
-            toast(this, if (Picking.mime!!.startsWith("image/")) "Tap a picture to choose it" else "Tap a file to choose it")
-        setContent { SRAppTheme { FilesApp() } }
+        if (pick != null && savedInstanceState == null)
+            toast(this, if (pick.startsWith("image/")) "Tap a picture to choose it" else "Tap a file to choose it")
+        setContent { CompositionLocalProvider(LocalPick provides pick) { SRAppTheme { FilesApp() } } }
     }
 }
 
-/** Set while another app asked for a file (GET_CONTENT): tapping a file returns it instead of opening it. */
-internal object Picking { var mime: String? = null }
+/** The type wanted when another app asked for a file (GET_CONTENT, OPEN_DOCUMENT, PICK): tapping a file returns it
+ *  instead of opening it. Null in a normal window. */
+internal val LocalPick = staticCompositionLocalOf<String?> { null }
+
+private fun pickMime(i: Intent?): String? = when (i?.action) {
+    Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_PICK -> i.type ?: "*/*"
+    else -> null
+}
 
 /** A folder another app asked to show (VIEW of a folder), opened once in the Files tab. */
 internal object OpenDir { var path: String? = null }
@@ -150,7 +165,36 @@ private fun folderOf(i: Intent?): String? {
         }
         else -> null
     } ?: return null
-    return path.takeIf { File(it).isDirectory }
+    // Only shared storage: another app must not be able to point Files at private folders (its own data or ours).
+    return File(path).takeIf { it.isDirectory }?.let(::sharedCanonical)
+}
+
+/** [f]'s real path (links and ".." resolved) when it is on internal shared storage or an SD card (/storage), else
+ *  null. Inside internal storage it is given under ROOT's own spelling, as the rest of the app compares with it. */
+internal fun sharedCanonical(f: File): String? {
+    val c = runCatching { f.canonicalPath }.getOrNull() ?: return null
+    val root = runCatching { ROOT.canonicalPath }.getOrDefault(ROOT.absolutePath)
+    return when {
+        c == root -> ROOT.absolutePath
+        c.startsWith("$root/") -> ROOT.absolutePath + c.removePrefix(root)
+        c.startsWith("/storage/") -> c
+        else -> null
+    }
+}
+
+/** Where Up and Back go from [d]: its parent, but never above internal storage or an SD card's top folder
+ *  (from there: internal storage). Null at internal storage. */
+private fun upOf(d: File): File? {
+    val p = d.absolutePath
+    val root = ROOT.absolutePath
+    if (p == root) return null
+    val parent = d.parentFile?.absolutePath ?: return ROOT
+    return when {
+        parent == root || parent.startsWith("$root/") -> File(parent)
+        // Inside an SD card (/storage/1234-ABCD/...): up to the card's top folder.
+        p.startsWith("/storage/") && parent != "/storage" && parent != "/storage/emulated" -> File(parent)
+        else -> ROOT
+    }
 }
 
 private fun matches(f: File, want: String): Boolean {
@@ -177,12 +221,13 @@ internal fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension
 
 internal fun uriOf(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
 
-/** Opens [f] in the app the user picks for its type. */
-internal fun openFile(ctx: Context, f: File) {
-    Picking.mime?.let { want ->
+/** Opens [f] in the app the user picks for its type; in a pick window ([pick]: the wanted type), returns it instead. */
+internal fun openFile(ctx: Context, f: File, pick: String?) {
+    // The FileProvider only hands out links on shared storage (file_paths.xml); anything else is refused.
+    val uri = runCatching { uriOf(ctx, f) }.getOrNull() ?: return toast(ctx, "This file can't be opened from here")
+    pick?.let { want ->
         val act = ctx as? android.app.Activity ?: return@let
         if (!matches(f, want)) { toast(ctx, if (want.startsWith("image/")) "Choose a picture" else "This kind of file can't be chosen here"); return }
-        val uri = uriOf(ctx, f)
         val result = Intent().setDataAndType(uri, mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         result.clipData = android.content.ClipData.newRawUri(f.name, uri)
         act.setResult(android.app.Activity.RESULT_OK, result)
@@ -190,7 +235,7 @@ internal fun openFile(ctx: Context, f: File) {
         return
     }
     // Write access too, so an editor (like Viewer's text editor) can save back into the same file.
-    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(ctx, f), mime(f))
+    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(f))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (f.canWrite()) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
     if (runCatching { ctx.startActivity(i) }.isFailure) toast(ctx, "No app can open this file")
 }
@@ -211,17 +256,20 @@ internal fun iconOf(f: File, dir: Boolean = f.isDirectory): ImageVector {
 /** What a row shows, read from storage once per listing (each read is a slow call on shared storage). */
 internal class RowInfo(val dir: Boolean, val modified: Long, val size: Long, val items: Int, val icon: ImageVector)
 
-internal class Listing(val files: List<File>, val info: Map<String, RowInfo>)
+/** [dir] and its date when listed ([stamp]): coming back to the app lists again only if that date changed. */
+internal class Listing(val files: List<File>, val info: Map<String, RowInfo>, val dir: String = "", val stamp: Long = 0)
 
 /** The folder's contents, filtered and sorted as the settings say, with what each row shows. */
 private fun listDir(dir: File, query: String): Listing {
+    val stamp = dir.lastModified()  // before reading, so a change made meanwhile is caught next time
     val hidden = SRSettings.bool("files_hidden", false)
     val all = (dir.listFiles() ?: emptyArray()).filter { hidden || !it.name.startsWith(".") }
         .filter { query.isBlank() || it.name.contains(query, true) }
     val info = HashMap<String, RowInfo>(all.size * 2)
     for (f in all) {
         val d = f.isDirectory
-        info[f.absolutePath] = RowInfo(d, f.lastModified(), if (d) 0 else f.length(), if (d) f.list()?.size ?: 0 else 0, iconOf(f, d))
+        val m = f.lastModified()
+        info[f.absolutePath] = RowInfo(d, m, if (d) 0 else f.length(), if (d) itemCount(f, m) else 0, iconOf(f, d))
     }
     fun i(f: File) = info.getValue(f.absolutePath)
     val order: Comparator<File> = when (SRSettings.string("files_sort", "name")) {
@@ -231,7 +279,7 @@ private fun listDir(dir: File, query: String): Listing {
     }
     val sorted = if (SRSettings.bool("files_folders_first", true)) all.sortedWith(compareBy<File> { !i(it).dir }.then(order))
     else all.sortedWith(order)
-    return Listing(sorted, info)
+    return Listing(sorted, info, dir.absolutePath, stamp)
 }
 
 /** A name in [dir] that's free: "photo.jpg", then "photo (1).jpg", ... */
@@ -253,6 +301,7 @@ private data class Ask(val title: String, val text: String, val button: String, 
 @Composable
 private fun FilesApp() {
     val ctx = LocalContext.current
+    val pick = LocalPick.current
     val scope = rememberCoroutineScope()
     var access by remember { mutableStateOf(hasAccess(ctx)) }
     var path by rememberSaveable { mutableStateOf(ROOT.absolutePath) }
@@ -265,11 +314,13 @@ private fun FilesApp() {
     var settings by rememberSaveable { mutableStateOf(false) }
     var naming by remember { mutableStateOf<Pair<String, File?>?>(null) }  // dialog title, file to rename (null: new folder)
     var ask by remember { mutableStateOf<Ask?>(null) }
-    var working by remember { mutableStateOf<String?>(null) }
+    val working = FileOps.working
+    /** Counts returns to the app; the listings then check whether their folder changed. */
+    var resumed by remember { mutableIntStateOf(0) }
 
     @Suppress("DEPRECATION") val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) { access = hasAccess(ctx); tick++ } }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) { access = hasAccess(ctx); resumed++ } }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
@@ -299,12 +350,19 @@ private fun FilesApp() {
         } else askLegacy.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
     }
     if (tab == 1) {
-        Commander(access, tick, ::requestAccess, onSettings = { settings = true }, tabBar = { TabBar(1, ::pickTab) })
+        Commander(access, tick, resumed, ::requestAccess, onSettings = { settings = true }, tabBar = { TabBar(1, ::pickTab) })
         return
     }
 
-    val listing by produceState<Listing?>(null, path, tick, query, access) {
+    val listing by produceState<Listing?>(null, path, tick, query, access, FileOps.finished) {
         value = if (!access) Listing(emptyList(), emptyMap()) else withContext(Dispatchers.IO) { listDir(dir, query) }
+    }
+    // Back in the app: list again only if the folder changed meanwhile (its date moves when something in it is
+    // added, removed or renamed); counting every subfolder again each time is slow on big folders.
+    LaunchedEffect(resumed) {
+        val l = listing ?: return@LaunchedEffect
+        if (!access || l.dir != dir.absolutePath) return@LaunchedEffect
+        if (withContext(Dispatchers.IO) { dir.lastModified() } != l.stamp) tick++
     }
     val entries = listing?.files
     val selecting = selected.isNotEmpty()
@@ -317,44 +375,56 @@ private fun FilesApp() {
     }
     fun open(f: File) {
         if (f.isDirectory) return go(f)
-        openFile(ctx, f)
+        openFile(ctx, f, pick)
     }
+    // Delete and paste run in FileOps.scope, so turning the phone doesn't stop them halfway.
+    val app = ctx.applicationContext
     fun delete(files: List<File>) {
         selected = emptySet()
-        scope.launch {
-            working = "Deleting…"
-            val ok = withContext(Dispatchers.IO) { files.count { it.deleteRecursively() } }
-            working = null
-            if (ok < files.size) toast(ctx, "Couldn't delete ${files.size - ok} of ${files.size}")
-            changed(*files.toTypedArray())
+        FileOps.scope.launch {
+            FileOps.working = "Deleting…"
+            try {
+                val ok = withContext(Dispatchers.IO) { files.count { it.deleteRecursively() } }
+                if (ok < files.size) toast(app, "Couldn't delete ${files.size - ok} of ${files.size}")
+            } finally {
+                FileOps.working = null
+                mediaScan(app, files)
+                FileOps.finished++
+            }
         }
     }
     fun paste(c: Clip) {
         clip = null
-        scope.launch {
+        val target = dir
+        FileOps.scope.launch {
             var failed = 0
             val made = mutableListOf<File>()
-            c.paths.map(::File).forEachIndexed { i, src ->
-                working = "${if (c.move) "Moving" else "Copying"} ${i + 1} of ${c.paths.size}: ${src.name}"
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        if (dir.absolutePath == src.absolutePath || dir.absolutePath.startsWith(src.absolutePath + "/"))
-                            error("Can't put a folder inside itself")
-                        if (c.move && src.parentFile?.absolutePath == dir.absolutePath) return@runCatching
-                        val dst = freeName(dir, src.name)
-                        if (!(c.move && src.renameTo(dst))) {
-                            src.copyRecursively(dst)
-                            if (c.move) src.deleteRecursively()
-                        }
-                        made += dst
-                        if (c.move) made += src
-                    }.isSuccess
+            try {
+                c.paths.map(::File).forEachIndexed { i, src ->
+                    FileOps.working = "${if (c.move) "Moving" else "Copying"} ${i + 1} of ${c.paths.size}: ${src.name}"
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (target.absolutePath == src.absolutePath || target.absolutePath.startsWith(src.absolutePath + "/"))
+                                error("Can't put a folder inside itself")
+                            if (c.move && src.parentFile?.absolutePath == target.absolutePath) return@runCatching
+                            val dst = freeName(target, src.name)
+                            if (c.move && src.renameTo(dst)) { made += dst; made += src; return@runCatching }
+                            // copyRecursively stops at the first error: remove the half-made copy (dst didn't exist
+                            // before, freeName made sure), so no partial "name (1)" is left behind.
+                            val copied = runCatching { src.copyRecursively(dst) }.getOrDefault(false)
+                            if (!copied) { dst.deleteRecursively(); error("Couldn't copy ${src.name}") }
+                            made += dst
+                            if (c.move) { made += src; if (!src.deleteRecursively()) error("Copied, but couldn't remove all of ${src.name}") }
+                        }.isSuccess
+                    }
+                    if (!ok) failed++
                 }
-                if (!ok) failed++
+                if (failed > 0) toast(app, "$failed item${if (failed == 1) "" else "s"} failed")
+            } finally {
+                FileOps.working = null
+                mediaScan(app, made)
+                FileOps.finished++
             }
-            working = null
-            if (failed > 0) toast(ctx, "$failed item${if (failed == 1) "" else "s"} failed")
-            changed(*made.toTypedArray())
         }
     }
 
@@ -362,7 +432,7 @@ private fun FilesApp() {
         when {
             selecting -> selected = emptySet()
             searching -> { searching = false; query = "" }
-            else -> dir.parentFile?.let(::go)
+            else -> upOf(dir)?.let(::go)
         }
     }
 
@@ -375,8 +445,12 @@ private fun FilesApp() {
             confirmButton = {
                 TextButton(enabled = name.isNotBlank() && '/' !in name, onClick = {
                     naming = null; selected = emptySet()
-                    val dst = File(target?.parentFile ?: dir, name.trim())
+                    val n = name.trim()
+                    val dst = File(target?.parentFile ?: dir, n)
                     val ok = when {
+                        target != null && n == target.name -> true
+                        // Only the case changes (a.txt -> A.txt): the "taken" name is the file itself.
+                        target != null && n.equals(target.name, true) && (!dst.exists() || sameFile(target, dst)) -> renameCase(target, dst)
                         dst.exists() -> false
                         target == null -> dst.mkdirs()
                         else -> target.renameTo(dst)
@@ -416,7 +490,7 @@ private fun FilesApp() {
                     else -> TopAppBar(
                         title = { Text(if (path == ROOT.absolutePath) "Files" else dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         navigationIcon = {
-                            if (path != ROOT.absolutePath) IconButton(onClick = { dir.parentFile?.let(::go) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Up") }
+                            if (path != ROOT.absolutePath) IconButton(onClick = { upOf(dir)?.let(::go) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Up") }
                         },
                         actions = {
                             IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search") }
@@ -528,12 +602,30 @@ internal fun AccessCard(onAllow: () -> Unit) {
     }
 }
 
-/** Switches between the folder view and Commander. */
+/** Switches between the folder view and Commander. Slimmer than Material's NavigationBar (80 dp): icon and label
+ *  side by side in about 52 dp, so the lists (Commander's two panels most of all) get the room. */
 @Composable
 internal fun TabBar(tab: Int, onTab: (Int) -> Unit) {
-    NavigationBar {
-        NavigationBarItem(tab == 0, { onTab(0) }, { Icon(Icons.Default.Folder, null) }, label = { Text(tr("Files", "Pliki")) })
-        NavigationBarItem(tab == 1, { onTab(1) }, { Icon(Icons.Default.VerticalSplit, null) }, label = { Text(tr("Commander", "Dwa panele")) })
+    Surface(tonalElevation = 3.dp) {
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(52.dp).padding(horizontal = 12.dp, vertical = 6.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabItem(tab == 0, Icons.Default.Folder, tr("Files", "Pliki")) { onTab(0) }
+            TabItem(tab == 1, Icons.Default.VerticalSplit, tr("Commander", "Dwa panele")) { onTab(1) }
+        }
+    }
+}
+
+/** One destination of [TabBar]: a pill highlight when selected; read out as a tab with its label. */
+@Composable
+private fun RowScope.TabItem(selected: Boolean, icon: ImageVector, label: String, onClick: () -> Unit) {
+    val fg = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+        .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+        .selectable(selected = selected, role = Role.Tab, onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(20.dp), tint = fg)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

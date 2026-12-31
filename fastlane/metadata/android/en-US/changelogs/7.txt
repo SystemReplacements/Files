@@ -1,0 +1,10 @@
+1.0.5 · 31 Dec 2026
+• Safer: other apps can no longer make Files open folders outside your storage, and Files only hands out links to files on your storage and SD cards
+• Copying, moving and deleting keep going when you turn the phone or switch dark mode, and the screen shows their progress again
+• When another app asks you to pick a file, only that window picks; other Files windows open files as usual
+• Renaming only the case of a name (a.txt to A.txt) now works
+• A move that fails halfway no longer leaves a half-copied "name (1)" behind, and tells you it failed
+• Faster: folders are only read again when coming back to the app if something in them changed
+• Slimmer Files / Commander switch at the bottom, giving the lists more room
+• Back and Up stop at your storage instead of climbing into system folders
+• Changing the app language no longer leaves a blank settings page

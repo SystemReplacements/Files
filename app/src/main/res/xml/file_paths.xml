@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Files shared with other apps (open with, share): anything on shared storage. -->
+<!-- Files shared with other apps (open with): internal shared storage and SD cards (/storage/XXXX-XXXX) only,
+     never the app's private folders. -->
 <paths>
     <external-path name="storage" path="." />
-    <root-path name="root" path="." />
+    <root-path name="sd" path="storage" />
 </paths>

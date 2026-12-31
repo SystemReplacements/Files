@@ -1,6 +1,5 @@
 package org.sysreplace.files
 
-import android.media.MediaScannerConnection
 import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
@@ -57,7 +56,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -134,12 +132,14 @@ private class PanelData(val path: String, val listing: Listing, val free: Long)
 
 /** Folders first, then files, sorted as the panel says. */
 private fun listPanel(dir: File, sort: String, desc: Boolean): PanelData {
+    val stamp = dir.lastModified()  // before reading, so a change made meanwhile is caught next time
     val hidden = SRSettings.bool("files_hidden", false)
     val all = (dir.listFiles() ?: emptyArray()).filter { hidden || !it.name.startsWith(".") }
     val info = HashMap<String, RowInfo>(all.size * 2)
     for (f in all) {
         val d = f.isDirectory
-        info[f.absolutePath] = RowInfo(d, f.lastModified(), if (d) 0 else f.length(), if (d) f.list()?.size ?: 0 else 0, iconOf(f, d))
+        val m = f.lastModified()
+        info[f.absolutePath] = RowInfo(d, m, if (d) 0 else f.length(), if (d) itemCount(f, m) else 0, iconOf(f, d))
     }
     fun i(f: File) = info.getValue(f.absolutePath)
     val byName = compareBy<File> { it.name.lowercase() }
@@ -149,13 +149,13 @@ private fun listPanel(dir: File, sort: String, desc: Boolean): PanelData {
         else -> byName
     }
     val sorted = all.sortedWith(compareBy<File> { !i(it).dir }.then(if (desc) order.reversed() else order).then(byName))
-    return PanelData(dir.absolutePath, Listing(sorted, info), dir.usableSpace)
+    return PanelData(dir.absolutePath, Listing(sorted, info, dir.absolutePath, stamp), dir.usableSpace)
 }
 
 private fun sizeOf(f: File): Long = if (f.isDirectory) (f.listFiles() ?: emptyArray()).sumOf { sizeOf(it) } else f.length()
 
 /** A copy, move or delete in progress. Written by the worker thread, read by the progress dialog. */
-private class Work(val title: String, val count: Int) {
+internal class Work(val title: String, val count: Int) {
     @Volatile var name = ""
     @Volatile var index = 0
     @Volatile var done = 0L
@@ -164,12 +164,12 @@ private class Work(val title: String, val count: Int) {
     fun snap() = WorkSnap(name, index, done, total)
 }
 
-private data class WorkSnap(val name: String, val index: Int, val done: Long, val total: Long)
+internal data class WorkSnap(val name: String, val index: Int, val done: Long, val total: Long)
 
-private enum class Choice { Replace, Skip, Both }
+internal enum class Choice { Replace, Skip, Both }
 
 /** "This name is already in the target folder": what to do, and whether for the rest too. */
-private class Conflict(val name: String, val where: String, val folder: Boolean, val answer: CompletableDeferred<Pair<Choice, Boolean>>)
+internal class Conflict(val name: String, val where: String, val folder: Boolean, val answer: CompletableDeferred<Pair<Choice, Boolean>>)
 
 private class Confirm(val title: String, val text: String, val button: String, val run: () -> Unit)
 
@@ -237,9 +237,9 @@ private fun moveItem(src: File, dst: File, w: Work, job: Job, size: Long = -1) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit, onSettings: () -> Unit, tabBar: @Composable () -> Unit) {
+internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAccess: () -> Unit, onSettings: () -> Unit, tabBar: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val pick = LocalPick.current
     val config = LocalConfiguration.current
     val pl = config.locales[0].language == "pl"
     fun t(en: String, plText: String) = if (pl) plText else en
@@ -253,23 +253,31 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
     val other = panels[1 - activeId]
     var naming by remember { mutableStateOf<Pair<String, File?>?>(null) }  // dialog title, file to rename (null: new folder)
     var confirm by remember { mutableStateOf<Confirm?>(null) }
-    var conflict by remember { mutableStateOf<Conflict?>(null) }
-    var work by remember { mutableStateOf<Work?>(null) }
     var menu by remember { mutableStateOf(false) }
 
     for (p in panels) key(p.id) {
-        LaunchedEffect(p.path, p.tick, p.sort, p.desc, refresh, access) {
+        LaunchedEffect(p.path, p.tick, p.sort, p.desc, refresh, access, FileOps.finished) {
             if (!access) return@LaunchedEffect
             if (!File(p.path).isDirectory) { p.go(File(p.path)); return@LaunchedEffect }
             p.data = withContext(Dispatchers.IO) { listPanel(File(p.path), p.sort, p.desc) }
         }
     }
+    // Back in the app: a panel lists again only if its folder changed meanwhile (its date moves when something in
+    // it is added, removed or renamed).
+    LaunchedEffect(resumed) {
+        if (!access) return@LaunchedEffect
+        for (p in panels) {
+            val d = p.data?.takeIf { it.path == p.path } ?: continue
+            if (withContext(Dispatchers.IO) { File(d.path).lastModified() } != d.listing.stamp) p.tick++
+        }
+    }
 
     fun reload() { for (p in panels) { if (!p.dir.isDirectory) p.go(p.dir); p.tick++ } }
-    fun scan(files: List<File>) {
-        if (files.isNotEmpty()) MediaScannerConnection.scanFile(ctx, files.map { it.absolutePath }.toTypedArray(), null, null)
-    }
+    fun scan(files: List<File>) = mediaScan(ctx, files)
     fun chosen(p: Panel) = p.data?.listing?.files.orEmpty().filter { it.absolutePath in p.selected }
+    // Copy, move and delete run in FileOps.scope with their state in FileOps, so turning the phone or switching dark
+    // mode doesn't cancel them; when one ends, FileOps.finished makes whichever screen is showing list again.
+    val app = ctx.applicationContext
 
     fun transfer(move: Boolean, from: Panel, to: Panel) {
         val list = chosen(from)
@@ -277,8 +285,10 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
         if (list.isEmpty()) return
         if (move && from.path == to.path) return toast(ctx, t("Both panels show the same folder", "Oba panele pokazują ten sam folder"))
         val w = Work(if (move) t("Moving", "Przenoszenie") else t("Copying", "Kopiowanie"), list.size)
-        work = w
-        w.job = scope.launch {
+        val where = place(target, pl)
+        FileOps.work = w
+        from.selected = emptySet()
+        w.job = FileOps.scope.launch {
             var failed = 0
             val touched = mutableListOf<File>()
             var always: Choice? = null
@@ -294,9 +304,9 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
                         // A file where a folder is (or the other way round) can't be replaced or merged: keep both.
                         val c = if (dst.isDirectory != src.isDirectory) Choice.Both else always ?: run {
                             val answer = CompletableDeferred<Pair<Choice, Boolean>>()
-                            conflict = Conflict(src.name, place(target, pl), src.isDirectory, answer)
+                            FileOps.conflict = Conflict(src.name, where, src.isDirectory, answer)
                             val (ch, all) = answer.await()
-                            conflict = null
+                            FileOps.conflict = null
                             if (all) always = ch
                             ch
                         }
@@ -320,20 +330,20 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
                     if (ok) { touched += dst; if (move) touched += src } else failed++
                 }
             } finally {
-                conflict = null
-                work = null
-                from.selected = emptySet()
-                reload()
-                scan(touched)
-                if (failed > 0) toast(ctx, t("$failed of ${list.size} failed", "Nie udało się: $failed z ${list.size}"))
+                FileOps.conflict = null
+                FileOps.work = null
+                FileOps.finished++
+                mediaScan(app, touched)
+                if (failed > 0) toast(app, t("$failed of ${list.size} failed", "Nie udało się: $failed z ${list.size}"))
             }
         }
     }
 
     fun delete(p: Panel, list: List<File>) {
         val w = Work(t("Deleting", "Usuwanie"), list.size)
-        work = w
-        w.job = scope.launch {
+        FileOps.work = w
+        p.selected = emptySet()
+        w.job = FileOps.scope.launch {
             var failed = 0
             try {
                 for ((i, f) in list.withIndex()) {
@@ -341,11 +351,10 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
                     if (!withContext(Dispatchers.IO) { f.deleteRecursively() }) failed++
                 }
             } finally {
-                work = null
-                p.selected = emptySet()
-                reload()
-                scan(list)
-                if (failed > 0) toast(ctx, t("Couldn't delete $failed of ${list.size}", "Nie udało się usunąć: $failed z ${list.size}"))
+                FileOps.work = null
+                FileOps.finished++
+                mediaScan(app, list)
+                if (failed > 0) toast(app, t("Couldn't delete $failed of ${list.size}", "Nie udało się usunąć: $failed z ${list.size}"))
             }
         }
     }
@@ -390,11 +399,9 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
                     val dst = File(dir, n)
                     val ok = when {
                         target != null && n == target.name -> true
-                        // Only the case changes: storage ignores case, so go through another name.
-                        target != null && n.equals(target.name, true) -> {
-                            val tmp = File(dir, ".rename-${System.nanoTime()}")
-                            target.renameTo(tmp) && tmp.renameTo(dst)
-                        }
+                        // Only the case changes: storage ignores case, so go through another name. Not when a
+                        // different file has that name (storage that minds case): it would be overwritten.
+                        target != null && n.equals(target.name, true) && (!dst.exists() || sameFile(target, dst)) -> renameCase(target, dst)
                         dst.exists() -> false
                         target == null -> dst.mkdirs()
                         else -> target.renameTo(dst)
@@ -416,7 +423,7 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
             dismissButton = { TextButton(onClick = { confirm = null }) { Text(t("Cancel", "Anuluj")) } },
         )
     }
-    conflict?.let { c ->
+    FileOps.conflict?.let { c ->
         var all by remember(c) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { c.answer.complete(Choice.Skip to false) },
@@ -442,8 +449,8 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
             },
         )
     }
-    val w = work
-    if (w != null && conflict == null) {
+    val w = FileOps.work
+    if (w != null && FileOps.conflict == null) {
         var snap by remember(w) { mutableStateOf(w.snap()) }
         LaunchedEffect(w) { while (true) { snap = w.snap(); delay(150) } }
         AlertDialog(
@@ -512,7 +519,7 @@ internal fun Commander(access: Boolean, refresh: Int, requestAccess: () -> Unit,
                 return@Box
             }
             val line = MaterialTheme.colorScheme.outlineVariant
-            val open = { f: File -> openFile(ctx, f) }
+            val open = { f: File -> openFile(ctx, f, pick) }
             if (wide) Row(Modifier.fillMaxSize()) {
                 PanelView(panels[0], activeId == 0, pl, { activeId = 0 }, open, Modifier.weight(1f).fillMaxHeight())
                 Box(Modifier.width(1.dp).fillMaxHeight().background(line))

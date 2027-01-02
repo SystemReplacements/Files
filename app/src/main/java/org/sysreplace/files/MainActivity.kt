@@ -122,13 +122,19 @@ import org.sysreplace.common.SRActivity
 import org.sysreplace.common.SRAppTheme
 import org.sysreplace.common.SRSettings
 import org.sysreplace.common.SettingsScreen
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.CleaningServices
 import org.sysreplace.common.SettingsSection
-import org.sysreplace.common.tr
 import java.io.File
 
 class MainActivity : SRActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        org.sysreplace.shizuku.Shell.init(this)
+        // Settings' "Clean up in Files" opens the Clean tab.
+        if (savedInstanceState == null) intent.getIntExtra("org.sysreplace.files.TAB", -1).takeIf { it in 0..3 }?.let {
+            org.sysreplace.common.SRSettings.init(this); org.sysreplace.common.SRSettings.set("files_tab", "$it")
+        }
         // Per window, from this window's own request: another Files window may be a normal one.
         val pick = pickMime(intent)
         if (savedInstanceState == null) OpenDir.path = folderOf(intent)
@@ -334,12 +340,21 @@ private fun FilesApp() {
                 PrefSwitch("files_hidden", false, "Show hidden files", "Files and folders whose name starts with a dot")
                 PrefSwitch("files_confirm_delete", true, "Ask before deleting")
             }
+            // Cleaner's settings, from when it was its own app.
+            SettingsSection("Clean", "Large files, duplicates, temporary files") {
+                PrefChoice("cleaner_large", "100", "Large files are bigger than",
+                    listOf("50" to "50 MB", "100" to "100 MB", "250" to "250 MB", "500" to "500 MB", "1000" to "1 GB"))
+                PrefSwitch("cleaner_dupes", true, "Find duplicate files", "Slower on phones with many photos and videos")
+                PrefSwitch("cleaner_logs", true, "Count .log files as temporary")
+                Text("Changes apply to the next scan.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         return
     }
 
-    // 0: the folder view below, 1: the two-panel Commander (Commander.kt).
-    var tab by rememberSaveable { mutableIntStateOf(SRSettings.string("files_tab", "0").toIntOrNull() ?: 0) }
+    // 0: the folder view below, 1: the two-panel Commander (Commander.kt), 2: Clean, 3: Disk usage (Clean.kt).
+    var tab by rememberSaveable { mutableIntStateOf((SRSettings.string("files_tab", "0").toIntOrNull() ?: 0).coerceIn(0, if (pick != null) 1 else 3)) }
     fun pickTab(t: Int) { tab = t; SRSettings.set("files_tab", "$t") }
     LaunchedEffect(Unit) { OpenDir.path?.let { path = it; tab = 0 }; OpenDir.path = null }
     fun requestAccess() {
@@ -351,6 +366,12 @@ private fun FilesApp() {
     }
     if (tab == 1) {
         Commander(access, tick, resumed, ::requestAccess, onSettings = { settings = true }, tabBar = { TabBar(1, ::pickTab) })
+        return
+    }
+    if (tab >= 2) {
+        // "Show in folder" from Disk usage opens that folder in the Files tab.
+        CleanScreen(disk = tab == 3, onSettings = { settings = true }, onShowFolder = { path = it; query = ""; searching = false; pickTab(0) },
+            tabBar = { TabBar(tab, ::pickTab) })
         return
     }
 
@@ -602,15 +623,20 @@ internal fun AccessCard(onAllow: () -> Unit) {
     }
 }
 
-/** Switches between the folder view and Commander. Slimmer than Material's NavigationBar (80 dp): icon and label
- *  side by side in about 52 dp, so the lists (Commander's two panels most of all) get the room. */
+/** Switches between the folder view, Commander, Clean and Disk usage. Slimmer than Material's NavigationBar (80 dp):
+ *  icon over label in 60 dp, so the lists (Commander's two panels most of all) get the room. */
 @Composable
 internal fun TabBar(tab: Int, onTab: (Int) -> Unit) {
     Surface(tonalElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(52.dp).padding(horizontal = 12.dp, vertical = 6.dp).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TabItem(tab == 0, Icons.Default.Folder, tr("Files", "Pliki")) { onTab(0) }
-            TabItem(tab == 1, Icons.Default.VerticalSplit, tr("Commander", "Dwa panele")) { onTab(1) }
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(60.dp).padding(horizontal = 8.dp, vertical = 5.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabItem(tab == 0, Icons.Default.Folder, "Files") { onTab(0) }
+            TabItem(tab == 1, Icons.Default.VerticalSplit, "Commander") { onTab(1) }
+            // Not while another app is waiting for a file to be picked.
+            if (LocalPick.current == null) {
+                TabItem(tab == 2, Icons.Default.CleaningServices, "Clean") { onTab(2) }
+                TabItem(tab == 3, Icons.Default.DonutLarge, "Disk usage") { onTab(3) }
+            }
         }
     }
 }
@@ -619,13 +645,12 @@ internal fun TabBar(tab: Int, onTab: (Int) -> Unit) {
 @Composable
 private fun RowScope.TabItem(selected: Boolean, icon: ImageVector, label: String, onClick: () -> Unit) {
     val fg = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))
         .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
         .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, Modifier.size(20.dp), tint = fg)
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

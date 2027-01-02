@@ -95,9 +95,9 @@ private fun existing(f: File): File {
 }
 
 /** "Storage/DCIM/Camera". */
-private fun place(d: File, pl: Boolean): String {
+private fun place(d: File): String {
     val rel = d.absolutePath.removePrefix(ROOT.absolutePath).trim('/')
-    val root = if (pl) "Pamięć" else "Storage"
+    val root = "Storage"
     return if (rel.isEmpty()) root else "$root/$rel"
 }
 
@@ -241,9 +241,7 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
     val ctx = LocalContext.current
     val pick = LocalPick.current
     val config = LocalConfiguration.current
-    val pl = config.locales[0].language == "pl"
-    fun t(en: String, plText: String) = if (pl) plText else en
-    fun nItems(n: Int) = if (pl) "$n elem." else "$n item${if (n == 1) "" else "s"}"
+    fun nItems(n: Int) = "$n item${if (n == 1) "" else "s"}"
     // Side by side on tablets and in landscape; one above the other on a phone held upright.
     val wide = config.screenWidthDp >= 600 || config.screenWidthDp > config.screenHeightDp
 
@@ -283,9 +281,9 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
         val list = chosen(from)
         val target = to.dir
         if (list.isEmpty()) return
-        if (move && from.path == to.path) return toast(ctx, t("Both panels show the same folder", "Oba panele pokazują ten sam folder"))
-        val w = Work(if (move) t("Moving", "Przenoszenie") else t("Copying", "Kopiowanie"), list.size)
-        val where = place(target, pl)
+        if (move && from.path == to.path) return toast(ctx, "Both panels show the same folder")
+        val w = Work(if (move) "Moving" else "Copying", list.size)
+        val where = place(target)
         FileOps.work = w
         from.selected = emptySet()
         w.job = FileOps.scope.launch {
@@ -334,13 +332,13 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
                 FileOps.work = null
                 FileOps.finished++
                 mediaScan(app, touched)
-                if (failed > 0) toast(app, t("$failed of ${list.size} failed", "Nie udało się: $failed z ${list.size}"))
+                if (failed > 0) toast(app, "$failed of ${list.size} failed")
             }
         }
     }
 
     fun delete(p: Panel, list: List<File>) {
-        val w = Work(t("Deleting", "Usuwanie"), list.size)
+        val w = Work("Deleting", list.size)
         FileOps.work = w
         p.selected = emptySet()
         w.job = FileOps.scope.launch {
@@ -354,7 +352,7 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
                 FileOps.work = null
                 FileOps.finished++
                 mediaScan(app, list)
-                if (failed > 0) toast(app, t("Couldn't delete $failed of ${list.size}", "Nie udało się usunąć: $failed z ${list.size}"))
+                if (failed > 0) toast(app, "Couldn't delete $failed of ${list.size}")
             }
         }
     }
@@ -364,9 +362,9 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
         if (list.isEmpty()) return
         val what = if (list.size == 1) "\"${list[0].name}\"" else nItems(list.size)
         confirm = Confirm(
-            if (move) t("Move $what?", "Przenieść $what?") else t("Copy $what?", "Skopiować $what?"),
-            t("To ", "Do: ") + place(other.dir, pl),
-            if (move) t("Move", "Przenieś") else t("Copy", "Kopiuj"),
+            if (move) "Move $what?" else "Copy $what?",
+            "To " + place(other.dir),
+            if (move) "Move" else "Copy",
         ) { transfer(move, act, other) }
     }
 
@@ -375,9 +373,9 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
         if (list.isEmpty()) return
         if (!SRSettings.bool("files_confirm_delete", true)) return delete(act, list)
         confirm = Confirm(
-            if (list.size == 1) t("Delete \"${list[0].name}\"?", "Usunąć \"${list[0].name}\"?") else t("Delete ${nItems(list.size)}?", "Usunąć ${nItems(list.size)}?"),
-            t("Deleted files can't be recovered.", "Usuniętych plików nie da się przywrócić."),
-            t("Delete", "Usuń"),
+            if (list.size == 1) "Delete \"${list[0].name}\"?" else "Delete ${nItems(list.size)}?",
+            "Deleted files can't be recovered.",
+            "Delete",
         ) { delete(act, list) }
     }
 
@@ -390,7 +388,7 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
         AlertDialog(
             onDismissRequest = { naming = null },
             title = { Text(title) },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(t("Name", "Nazwa")) }) },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Name") }) },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank() && '/' !in name, onClick = {
                     naming = null
@@ -406,13 +404,13 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
                         target == null -> dst.mkdirs()
                         else -> target.renameTo(dst)
                     }
-                    if (!ok) toast(ctx, if (dst.exists()) t("That name is taken", "Ta nazwa jest zajęta") else t("Couldn't do that here", "Nie da się tego tu zrobić"))
+                    if (!ok) toast(ctx, if (dst.exists()) "That name is taken" else "Couldn't do that here")
                     act.selected = emptySet()
                     reload()
                     scan(listOfNotNull(dst, target))
                 }) { Text("OK") }
             },
-            dismissButton = { TextButton(onClick = { naming = null }) { Text(t("Cancel", "Anuluj")) } },
+            dismissButton = { TextButton(onClick = { naming = null }) { Text("Cancel") } },
         )
     }
     confirm?.let { c ->
@@ -420,31 +418,30 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
             onDismissRequest = { confirm = null },
             title = { Text(c.title) }, text = { Text(c.text) },
             confirmButton = { TextButton(onClick = { confirm = null; c.run() }) { Text(c.button) } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text(t("Cancel", "Anuluj")) } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
     FileOps.conflict?.let { c ->
         var all by remember(c) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { c.answer.complete(Choice.Skip to false) },
-            title = { Text(t("Already there", "Już istnieje")) },
+            title = { Text("Already there") },
             text = {
                 Column {
-                    Text(t("\"${c.name}\" is already in ${c.where}.", "\"${c.name}\" już jest w: ${c.where}."))
-                    if (c.folder) Text(t("Replace puts the folders together; files with the same name are replaced.",
-                        "Zastąp łączy foldery; pliki o tej samej nazwie są zastępowane."),
+                    Text("\"${c.name}\" is already in ${c.where}.")
+                    if (c.folder) Text("Replace puts the folders together; files with the same name are replaced.",
                         Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.padding(top = 8.dp).clip(MaterialTheme.shapes.small).clickable { all = !all }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(all, { all = it })
-                        Text(t("Do the same for the rest", "To samo dla pozostałych"))
+                        Text("Do the same for the rest")
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { c.answer.complete(Choice.Skip to all) }) { Text(t("Skip", "Pomiń")) } },
+            dismissButton = { TextButton(onClick = { c.answer.complete(Choice.Skip to all) }) { Text("Skip") } },
             confirmButton = {
                 Row {
-                    TextButton(onClick = { c.answer.complete(Choice.Both to all) }) { Text(t("Keep both", "Zachowaj oba")) }
-                    TextButton(onClick = { c.answer.complete(Choice.Replace to all) }) { Text(t("Replace", "Zastąp")) }
+                    TextButton(onClick = { c.answer.complete(Choice.Both to all) }) { Text("Keep both") }
+                    TextButton(onClick = { c.answer.complete(Choice.Replace to all) }) { Text("Replace") }
                 }
             },
         )
@@ -467,7 +464,7 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
                     } else LinearProgressIndicator(bar)
                 }
             },
-            confirmButton = { TextButton(onClick = { w.job?.cancel() }) { Text(t("Stop", "Zatrzymaj")) } },
+            confirmButton = { TextButton(onClick = { w.job?.cancel() }) { Text("Stop") } },
         )
     }
 
@@ -479,32 +476,32 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
             Column {
                 if (access) Surface(tonalElevation = 3.dp) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        BarAction(Icons.Default.ContentCopy, "${t("Copy", "Kopiuj")} $arrow", sel > 0) { askTransfer(false) }
-                        BarAction(Icons.AutoMirrored.Filled.DriveFileMove, "${t("Move", "Przenieś")} $arrow", sel > 0) { askTransfer(true) }
-                        BarAction(Icons.Default.DriveFileRenameOutline, t("Rename", "Nazwa"), sel == 1) {
-                            naming = t("Rename", "Zmień nazwę") to chosen(act).firstOrNull()
+                        BarAction(Icons.Default.ContentCopy, "${"Copy"} $arrow", sel > 0) { askTransfer(false) }
+                        BarAction(Icons.AutoMirrored.Filled.DriveFileMove, "${"Move"} $arrow", sel > 0) { askTransfer(true) }
+                        BarAction(Icons.Default.DriveFileRenameOutline, "Rename", sel == 1) {
+                            naming = "Rename" to chosen(act).firstOrNull()
                         }
-                        BarAction(Icons.Default.CreateNewFolder, t("Folder", "Folder")) { naming = t("New folder", "Nowy folder") to null }
-                        BarAction(Icons.Default.Delete, t("Delete", "Usuń"), sel > 0) { askDelete() }
+                        BarAction(Icons.Default.CreateNewFolder, "Folder") { naming = "New folder" to null }
+                        BarAction(Icons.Default.Delete, "Delete", sel > 0) { askDelete() }
                         Box(Modifier.weight(1f)) {
-                            Row(Modifier.fillMaxWidth()) { BarAction(Icons.Default.MoreVert, t("More", "Więcej")) { menu = true } }
+                            Row(Modifier.fillMaxWidth()) { BarAction(Icons.Default.MoreVert, "More") { menu = true } }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem({ Text(t("Swap panels", "Zamień panele")) }, onClick = {
+                                DropdownMenuItem({ Text("Swap panels") }, onClick = {
                                     menu = false
                                     val a = panels[0].dir
                                     panels[0].go(panels[1].dir); panels[1].go(a)
                                 })
-                                DropdownMenuItem({ Text(t("Same folder in the other panel", "Ten sam folder w drugim panelu")) }, onClick = {
+                                DropdownMenuItem({ Text("Same folder in the other panel") }, onClick = {
                                     menu = false; other.go(act.dir)
                                 })
                                 val files = act.data?.listing?.files.orEmpty()
                                 val allSelected = files.isNotEmpty() && sel == files.size
-                                DropdownMenuItem({ Text(if (allSelected) t("Select none", "Odznacz wszystko") else t("Select all", "Zaznacz wszystko")) }, onClick = {
+                                DropdownMenuItem({ Text(if (allSelected) "Select none" else "Select all") }, onClick = {
                                     menu = false
                                     act.selected = if (allSelected) emptySet() else files.map { it.absolutePath }.toSet()
                                 })
-                                DropdownMenuItem({ Text(t("Refresh", "Odśwież")) }, onClick = { menu = false; reload() })
-                                DropdownMenuItem({ Text(t("Settings", "Ustawienia")) }, onClick = { menu = false; onSettings() })
+                                DropdownMenuItem({ Text("Refresh") }, onClick = { menu = false; reload() })
+                                DropdownMenuItem({ Text("Settings") }, onClick = { menu = false; onSettings() })
                             }
                         }
                     }
@@ -521,13 +518,13 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
             val line = MaterialTheme.colorScheme.outlineVariant
             val open = { f: File -> openFile(ctx, f, pick) }
             if (wide) Row(Modifier.fillMaxSize()) {
-                PanelView(panels[0], activeId == 0, pl, { activeId = 0 }, open, Modifier.weight(1f).fillMaxHeight())
+                PanelView(panels[0], activeId == 0, { activeId = 0 }, open, Modifier.weight(1f).fillMaxHeight())
                 Box(Modifier.width(1.dp).fillMaxHeight().background(line))
-                PanelView(panels[1], activeId == 1, pl, { activeId = 1 }, open, Modifier.weight(1f).fillMaxHeight())
+                PanelView(panels[1], activeId == 1, { activeId = 1 }, open, Modifier.weight(1f).fillMaxHeight())
             } else Column(Modifier.fillMaxSize()) {
-                PanelView(panels[0], activeId == 0, pl, { activeId = 0 }, open, Modifier.weight(1f).fillMaxWidth())
+                PanelView(panels[0], activeId == 0, { activeId = 0 }, open, Modifier.weight(1f).fillMaxWidth())
                 Box(Modifier.height(1.dp).fillMaxWidth().background(line))
-                PanelView(panels[1], activeId == 1, pl, { activeId = 1 }, open, Modifier.weight(1f).fillMaxWidth())
+                PanelView(panels[1], activeId == 1, { activeId = 1 }, open, Modifier.weight(1f).fillMaxWidth())
             }
         }
     }
@@ -535,9 +532,8 @@ internal fun Commander(access: Boolean, refresh: Int, resumed: Int, requestAcces
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> Unit, onOpen: (File) -> Unit, modifier: Modifier) {
+private fun PanelView(p: Panel, active: Boolean, onActivate: () -> Unit, onOpen: (File) -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
-    fun t(en: String, plText: String) = if (pl) plText else en
     val activate by rememberUpdatedState(onActivate)
     val dateFormat = remember { DateFormat.getDateFormat(ctx) }
     val timeFormat = remember { DateFormat.getTimeFormat(ctx) }
@@ -561,12 +557,12 @@ private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> 
         val head = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
         val onHead = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
         Row(Modifier.fillMaxWidth().background(head).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(place(p.dir, pl), Modifier.weight(1f).horizontalScroll(remember(p.path) { ScrollState(Int.MAX_VALUE) }),
+            Text(place(p.dir), Modifier.weight(1f).horizontalScroll(remember(p.path) { ScrollState(Int.MAX_VALUE) }),
                 color = onHead, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             Box {
-                IconButton(onClick = { sortMenu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.Sort, t("Sort", "Sortuj"), tint = onHead) }
+                IconButton(onClick = { sortMenu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort", tint = onHead) }
                 DropdownMenu(sortMenu, { sortMenu = false }) {
-                    for ((key, label) in listOf("name" to t("Name", "Nazwa"), "size" to t("Size", "Rozmiar"), "date" to t("Date", "Data"))) {
+                    for ((key, label) in listOf("name" to "Name", "size" to "Size", "date" to "Date")) {
                         val mark = if (p.sort == key) (if (p.desc) " ↓" else " ↑") else ""
                         DropdownMenuItem({ Text(label + mark, fontWeight = if (p.sort == key) FontWeight.Bold else null) },
                             onClick = { sortMenu = false; p.sortBy(key) })
@@ -587,7 +583,7 @@ private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> 
                     }
                 }
                 if (list.isEmpty()) item(key = "empty") {
-                    Text(t("Empty folder", "Pusty folder"), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text("Empty folder", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 items(list, key = { it.absolutePath }) { f ->
@@ -611,7 +607,7 @@ private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> 
                     ) {
                         // The icon works as a checkbox.
                         Box(Modifier.size(36.dp).clip(CircleShape).clickable { p.toggle(f) }, contentAlignment = Alignment.Center) {
-                            Icon(if (isSel) Icons.Default.CheckCircle else info.icon, if (isSel) t("Selected", "Zaznaczony") else null, Modifier.size(22.dp),
+                            Icon(if (isSel) Icons.Default.CheckCircle else info.icon, if (isSel) "Selected" else null, Modifier.size(22.dp),
                                 tint = if (isSel || info.dir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.width(6.dp))
@@ -621,7 +617,7 @@ private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> 
                             Row {
                                 val small = MaterialTheme.typography.bodySmall
                                 val dim = MaterialTheme.colorScheme.onSurfaceVariant
-                                Text(if (info.dir) (if (pl) "${info.items} elem." else "${info.items} item${if (info.items == 1) "" else "s"}")
+                                Text(if (info.dir) "${info.items} item${if (info.items == 1) "" else "s"}"
                                     else Formatter.formatShortFileSize(ctx, info.size), Modifier.weight(1f), style = small, color = dim, maxLines = 1)
                                 Text("${dateFormat.format(info.modified)} ${timeFormat.format(info.modified)}", style = small, color = dim, maxLines = 1)
                             }
@@ -635,13 +631,13 @@ private fun PanelView(p: Panel, active: Boolean, pl: Boolean, onActivate: () -> 
             val chosen = data.listing.files.filter { it.absolutePath in p.selected }
             val parts = buildList {
                 val n = data.listing.files.size
-                add(if (pl) "$n elem." else "$n item${if (n == 1) "" else "s"}")
+                add("$n item${if (n == 1) "" else "s"}")
                 if (chosen.isNotEmpty()) {
                     val bytes = chosen.sumOf { data.listing.info[it.absolutePath]?.size ?: 0L }
-                    add(t("${chosen.size} selected", "zaznaczono ${chosen.size}") +
+                    add("${chosen.size} selected" +
                         (if (bytes > 0) ", " + Formatter.formatShortFileSize(ctx, bytes) else ""))
                 }
-                add(t("${Formatter.formatShortFileSize(ctx, data.free)} free", "wolne ${Formatter.formatShortFileSize(ctx, data.free)}"))
+                add("${Formatter.formatShortFileSize(ctx, data.free)} free")
             }
             Text(parts.joinToString(" · "), Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(horizontal = 10.dp, vertical = 2.dp),

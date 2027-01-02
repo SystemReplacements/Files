@@ -1,1 +1,1 @@
-File manager with a two-panel Commander view: copy, move, rename, delete
+File manager with Commander view, cleaner and disk usage

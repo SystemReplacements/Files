@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Files"
-include(":app", ":common")
+include(":app", ":common", ":shizuku")

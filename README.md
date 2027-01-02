@@ -1,6 +1,6 @@
 # Files
 
-A simple file manager. Part of [System Replacements](https://github.com/SystemReplacements/SystemReplacements).
+A simple file manager with a cleaner: clears cache, leftovers, temporary files, duplicates and large files. Part of [System Replacements](https://github.com/SystemReplacements/SystemReplacements).
 
 ## Build
 
@@ -10,7 +10,7 @@ A simple file manager. Part of [System Replacements](https://github.com/SystemRe
 ```
 
 The APK is in `app/build/outputs/apk/`. `common/` is the settings screen, theme and
-texts shared by all System Replacements apps.
+texts shared by all System Replacements apps; `shizuku/` gives shell access through Shizuku.
 
 Install and update it from the [System Replacements F-Droid repository](https://github.com/SystemReplacements/SystemReplacements#install).
 

@@ -11,10 +11,10 @@ android {
         applicationId = "org.sysreplace.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.6"
+        versionCode = 9
+        versionName = "1.0.7"
         // Only our languages: drops the 80+ translations that the libraries bring along.
-        resourceConfigurations += listOf("en", "pl")
+        resourceConfigurations += listOf("en")
     }
     buildTypes {
         release {
@@ -61,4 +61,7 @@ android {
 
 dependencies {
     implementation(project(":common"))
+    implementation(project(":shizuku"))
+    implementation(libs.androidx.lifecycle.runtime)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
 }
